@@ -1,6 +1,7 @@
-import yt_dlp 
-from pydub import AudioSegment
 import os
+
+import yt_dlp
+from pydub import AudioSegment
 
 DOWNLOAD_DIR = 'downloads'
 os.makedirs(DOWNLOAD_DIR, exist_ok = True)
@@ -48,7 +49,7 @@ def chunk_audio(wav_path : str , chunk_minutes : int = 10) -> list:
     return chunks    
 
 def process_input(source: str) -> list:
-    if source.startswith("http://") or source.startswith("https://"):
+    if source.startswith(("http://", "https://")):
         print("Detected YouTube URL. Downloading audio...")
         wav_path = convert_to_wav(download_youtube_audio(source))
     else:

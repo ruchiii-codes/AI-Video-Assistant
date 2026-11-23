@@ -1,0 +1,2 @@
+# Tools for development and CI
+ruff==0.17.6
