@@ -20,3 +20,5 @@ downloads/
 # Editor / OS
 .vscode/
 .DS_Store
+
+test.py
