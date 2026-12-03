@@ -1,15 +1,12 @@
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import RunnableLambda, RunnablePassthrough
-from langchain_groq import ChatGroq
 
-
-def get_llm(temperature: float = 0.2):
-    return ChatGroq(model="openai/gpt-oss-120b", temperature=temperature, max_retries=6)
+from core.llm import get_llm
 
 
 def build_chain(system_prompt : str):
-    llm = get_llm()
+    llm = get_llm(0.2)
     return (
         RunnablePassthrough() | RunnableLambda(lambda x : {"text" : x}) |ChatPromptTemplate.from_messages([
         ("system", system_prompt),
