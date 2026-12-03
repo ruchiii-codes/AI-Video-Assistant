@@ -1,12 +1,9 @@
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import RunnableLambda, RunnablePassthrough
-from langchain_groq import ChatGroq
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-
-def get_llm(temperature: float = 0.3):
-    return ChatGroq(model="openai/gpt-oss-120b", temperature=temperature, max_retries=6)
+from core.llm import get_llm
 
 
 def split_transcript(transcript: str) -> list:
