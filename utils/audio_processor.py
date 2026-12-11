@@ -6,8 +6,8 @@ from pydub import AudioSegment
 DOWNLOAD_DIR = 'downloads'
 os.makedirs(DOWNLOAD_DIR, exist_ok = True)
 
-def download_youtube_audio(url : str) ->str:
-    output_path = os.path.join(DOWNLOAD_DIR, "%(id)s.%(ext)s")
+def download_youtube_audio(url : str, output_dir: str = DOWNLOAD_DIR) ->str:
+    output_path = os.path.join(output_dir, "%(id)s.%(ext)s")
     ydl_opts = {
         "format": "bestaudio/best",
         "outtmpl": output_path,
@@ -25,9 +25,13 @@ def download_youtube_audio(url : str) ->str:
         filename = os.path.splitext(ydl.prepare_filename(info))[0] + ".wav"
     return filename
 
-def convert_to_wav(input_path: str) ->str:
-    """Convert any audio/video file to WAV format using pydub."""
-    output_path = os.path.splitext(input_path)[0] + "_converted.wav"
+def convert_to_wav(input_path: str, output_dir: str = DOWNLOAD_DIR) ->str:
+    """Convert any audio/video file to a 16 kHz mono WAV inside output_dir.
+
+    The input file is only read: the result never goes next to the user's file.
+    """
+    name = os.path.splitext(os.path.basename(input_path))[0]
+    output_path = os.path.join(output_dir, name + "_converted.wav")
     audio = AudioSegment.from_file(input_path)
     audio = audio.set_channels(1).set_frame_rate(16000) # Set to mono and 16kHz
     audio.export(output_path, format="wav")
@@ -48,13 +52,14 @@ def chunk_audio(wav_path : str , chunk_minutes : int = 10) -> list:
 
     return chunks    
 
-def process_input(source: str) -> list:
+def process_input(source: str, work_dir: str = DOWNLOAD_DIR) -> list:
+    """Return WAV chunk paths. Every file created (download, WAV, chunks) goes into work_dir."""
     if source.startswith(("http://", "https://")):
         print("Detected YouTube URL. Downloading audio...")
-        wav_path = convert_to_wav(download_youtube_audio(source))
+        wav_path = convert_to_wav(download_youtube_audio(source, work_dir), work_dir)
     else:
         print("Detected local file. Converting to WAV...")
-        wav_path = convert_to_wav(source)
+        wav_path = convert_to_wav(source, work_dir)
 
     print("Chunking audio...")
     chunks = chunk_audio(wav_path)        

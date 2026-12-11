@@ -1,4 +1,6 @@
 
+from pathlib import Path
+
 import pytest
 
 import main
@@ -12,7 +14,7 @@ def fake_pipeline(monkeypatch):
     calls = []
     received = {}
 
-    def fake_process_input(source):
+    def fake_process_input(source, work_dir=None):
         calls.append("process_input")
         return ["chunk_0.wav", "chunk_1.wav"]
 
@@ -21,7 +23,8 @@ def fake_pipeline(monkeypatch):
         return TRANSCRIPT
 
     def make_fake(name):
-        def fake(transcript):
+        # **options: build_rag_chain also receives session_id (checked in its own test)
+        def fake(transcript, **options):
             calls.append(name)
             received[name] = transcript
             return f"<{name}>"
@@ -172,5 +175,95 @@ def test_run_pipeline_progress_stops_at_empty_transcript(fake_pipeline, monkeypa
 
     # The UI must not show "Generating title" etc. for a silent video
     assert messages == ["Preparing audio", "Transcribing audio"]
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ({}, None),  # CLI: shared on-disk index
+        ({"session_id": "abc123"}, "abc123"),  # web app: private index per session
+    ],
+)
+def test_run_pipeline_passes_session_id_to_chat_index(
+    fake_pipeline, monkeypatch, options, expected
+):
+    received = {}
+
+    def fake_build_rag_chain(transcript, session_id=None):
+        received["session_id"] = session_id
+        return "<build_rag_chain>"
+
+    monkeypatch.setattr(main, "build_rag_chain", fake_build_rag_chain)
+
+    run_pipeline("video.mp4", **options)
+
+    assert received == {"session_id": expected}
+
+
+# Temporary audio files
+
+
+@pytest.fixture
+def source_file(tmp_path):
+    """The user's own video file: must never be changed or deleted."""
+    path = tmp_path / "my_videos" / "meeting.mp4"
+    path.parent.mkdir()
+    path.write_bytes(b"user's original video")
+    return path
+
+
+@pytest.mark.parametrize(
+    "scenario", ["success", "download_error", "transcription_error", "empty_transcript"]
+)
+def test_run_pipeline_deletes_temp_audio_but_keeps_source(
+    fake_pipeline, monkeypatch, source_file, scenario
+):
+    work_dirs = []
+
+    def fake_process_input(source, work_dir):
+        work_dirs.append(Path(work_dir))
+        (Path(work_dir) / "abc123.webm.part").write_bytes(b"partial download")
+        if scenario == "download_error":
+            raise RuntimeError("download failed half-way")
+        chunk = Path(work_dir) / "meeting_converted.wav_chunk_0.wav"
+        chunk.write_bytes(b"audio")
+        return [str(chunk)]
+
+    def fake_transcribe_all(chunks, language="english"):
+        # The chunks must still exist while they are being transcribed
+        assert all(Path(chunk).exists() for chunk in chunks)
+        if scenario == "transcription_error":
+            raise RuntimeError("Sarvam returned 500")
+        return "" if scenario == "empty_transcript" else TRANSCRIPT
+
+    monkeypatch.setattr(main, "process_input", fake_process_input)
+    monkeypatch.setattr(main, "transcribe_all", fake_transcribe_all)
+
+    if scenario == "success":
+        run_pipeline(str(source_file))
+    else:
+        with pytest.raises((RuntimeError, EmptyTranscriptError)):
+            run_pipeline(str(source_file))
+
+    assert len(work_dirs) == 1
+    assert not work_dirs[0].exists()  # the temp folder and all its files are gone
+    assert source_file.read_bytes() == b"user's original video"
+    assert list(source_file.parent.iterdir()) == [source_file]  # nothing added next to it
+
+
+def test_each_run_gets_its_own_temp_folder(fake_pipeline, monkeypatch):
+    work_dirs = []
+
+    def fake_process_input(source, work_dir):
+        work_dirs.append(work_dir)
+        return ["chunk_0.wav"]
+
+    monkeypatch.setattr(main, "process_input", fake_process_input)
+
+    run_pipeline("video.mp4")
+    run_pipeline("video.mp4")
+
+    # Two users analysing the same video must never share (or delete) each other's files
+    assert work_dirs[0] != work_dirs[1]
 
 

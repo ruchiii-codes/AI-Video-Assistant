@@ -1,3 +1,6 @@
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 UPLOAD_DIR = Path("downloads") / "uploads"
@@ -15,3 +18,16 @@ def save_upload(uploaded_file, folder: Path = UPLOAD_DIR) -> str:
     path = folder / safe_name
     path.write_bytes(uploaded_file.getbuffer())
     return str(path)
+
+
+@contextmanager
+def temporary_upload(uploaded_file) -> Iterator[str]:
+    """Save an upload into its own temporary folder, deleted when the block ends.
+
+    Each upload gets a private folder, so two users uploading "meeting.mp4"
+    never overwrite or delete each other's file. Cleanup also runs on errors.
+    """
+    with tempfile.TemporaryDirectory(
+        prefix="upload_", ignore_cleanup_errors=True
+    ) as folder:
+        yield save_upload(uploaded_file, folder=folder)

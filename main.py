@@ -1,3 +1,4 @@
+import tempfile
 from collections.abc import Callable
 
 from dotenv import load_dotenv
@@ -25,18 +26,25 @@ def run_pipeline(
     source: str,
     language: str = "english",
     on_step: Callable[[str], None] | None = None,
+    session_id: str | None = None,
 ) -> dict:
+    """Analyse a video. session_id gives the web app a private chat index per browser session."""
     def step(message: str) -> None:
         if on_step is not None:
             on_step(message)
 
     print("starting AI Video Assistant")
 
-    step("Preparing audio")
-    chunks = process_input(source)
+    # A private temporary folder for this run's audio files (download, WAV, chunks).
+    # It is deleted when the block ends, also on errors; the source file is only read.
+    with tempfile.TemporaryDirectory(
+        prefix="video_agent_", ignore_cleanup_errors=True
+    ) as work_dir:
+        step("Preparing audio")
+        chunks = process_input(source, work_dir=work_dir)
 
-    step("Transcribing audio")
-    transcript = transcribe_all(chunks, language = language)
+        step("Transcribing audio")
+        transcript = transcribe_all(chunks, language = language)
 
     # Stop before any Groq call or Chroma build if there is nothing to analyse
     if not transcript.strip():
@@ -55,7 +63,7 @@ def run_pipeline(
     decisions = extract_key_decisions(transcript)
     questions = extract_questions(transcript)
     step("Building chat index")
-    rag_chain = build_rag_chain(transcript)
+    rag_chain = build_rag_chain(transcript, session_id=session_id)
 
     return {
         "title": title,

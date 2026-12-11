@@ -6,7 +6,7 @@ from yt_dlp.utils import DownloadError
 
 import core.rag_engine
 import main
-from utils.uploads import save_upload
+from utils.uploads import save_upload, temporary_upload
 
 APP_PATH = str(Path(__file__).resolve().parent.parent / "app.py")
 
@@ -24,10 +24,11 @@ FAKE_RESULT = {
 @pytest.fixture
 def fake_app(monkeypatch):
     """The real app.py, with run_pipeline and ask_question replaced by fakes."""
-    calls = {"pipeline": [], "questions": []}
+    calls = {"pipeline": [], "questions": [], "session_ids": []}
 
-    def fake_run_pipeline(source, language="english", on_step=None):
+    def fake_run_pipeline(source, language="english", on_step=None, session_id=None):
         calls["pipeline"].append((source, language, on_step is not None))
+        calls["session_ids"].append(session_id)
         if on_step is not None:
             on_step("Preparing audio")
             on_step("Transcribing audio")
@@ -111,7 +112,7 @@ def test_hinglish_is_passed_to_pipeline(fake_app):
 def test_empty_transcript_shows_warning_and_no_results(fake_app, monkeypatch):
     at, _ = fake_app
 
-    def silent(source, language="english", on_step=None):
+    def silent(source, language="english", on_step=None, session_id=None):
         raise main.EmptyTranscriptError("No speech detected in the audio.")
 
     monkeypatch.setattr(main, "run_pipeline", silent)
@@ -126,7 +127,7 @@ def test_empty_transcript_shows_warning_and_no_results(fake_app, monkeypatch):
 def test_download_error_shows_friendly_message(fake_app, monkeypatch):
     at, _ = fake_app
 
-    def blocked(source, language="english", on_step=None):
+    def blocked(source, language="english", on_step=None, session_id=None):
         raise DownloadError("HTTP Error 403")
 
     monkeypatch.setattr(main, "run_pipeline", blocked)
@@ -176,6 +177,29 @@ def test_new_analysis_resets_chat(fake_app):
     assert chat_messages(at) == []
 
 
+def test_session_id_is_passed_and_stays_the_same_across_reruns(fake_app):
+    at, calls = fake_app
+    analyse_url(at)
+    at.chat_input[0].set_value("Hello?").run()
+    analyse_button(at).click().run()  # second video, same browser session
+
+    first, second = calls["session_ids"]
+    assert first  # a real ID, not None or ""
+    assert first == second
+
+
+def test_each_browser_session_gets_its_own_id(fake_app):
+    at, calls = fake_app
+    other_user = AppTest.from_file(APP_PATH, default_timeout=60)
+    other_user.run()
+
+    analyse_url(at)
+    analyse_url(other_user)
+
+    first, second = calls["session_ids"]
+    assert first != second
+
+
 class FakeUpload:
     def __init__(self, name, data):
         self.name = name
@@ -199,3 +223,30 @@ def test_save_upload_cannot_escape_folder(tmp_path, name):
     path = Path(save_upload(FakeUpload(name, b"x"), folder=folder))
 
     assert path.parent == folder
+
+
+def test_temporary_upload_is_deleted_after_use():
+    with temporary_upload(FakeUpload("meeting.mp3", b"audio-bytes")) as path:
+        assert Path(path).read_bytes() == b"audio-bytes"
+
+    assert not Path(path).parent.exists()
+
+
+def test_temporary_upload_is_deleted_after_an_error():
+    with (
+        pytest.raises(RuntimeError),
+        temporary_upload(FakeUpload("meeting.mp3", b"audio-bytes")) as path,
+    ):
+        raise RuntimeError("analysis failed")
+
+    assert not Path(path).parent.exists()
+
+
+def test_two_users_uploading_the_same_name_get_separate_files():
+    with (
+        temporary_upload(FakeUpload("meeting.mp4", b"user A")) as path_a,
+        temporary_upload(FakeUpload("meeting.mp4", b"user B")) as path_b,
+    ):
+        assert path_a != path_b
+        assert Path(path_a).read_bytes() == b"user A"
+        assert Path(path_b).read_bytes() == b"user B"

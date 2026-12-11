@@ -1,3 +1,5 @@
+import uuid
+
 import pytest
 from langchain_core.documents import Document
 from langchain_core.messages import AIMessage
@@ -142,6 +144,20 @@ def test_rag_system_prompt_contains_anti_hallucination_rules(
 
     assert "ONLY" in system_text
     assert "could not find this information" in system_text    
+
+
+def test_each_session_chain_answers_from_its_own_video(fake_rag, spy_llm):
+    video_a = "The beta launch is on 15th January."
+    video_b = "The budget meeting is on Friday."
+
+    # Build both first (two users at the same time), then ask both
+    chain_a = build_rag_chain(video_a, session_id=uuid.uuid4().hex)
+    chain_b = build_rag_chain(video_b, session_id=uuid.uuid4().hex)
+    chain_a.invoke("What is planned?")
+    chain_b.invoke("What is planned?")
+
+    assert get_context(spy_llm[0]) == video_a
+    assert get_context(spy_llm[1]) == video_b
 
 
 # Part 4: load_rag_chain tests

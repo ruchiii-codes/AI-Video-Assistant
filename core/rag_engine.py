@@ -41,8 +41,8 @@ def _make_chain(retriever):
     )
 
 
-def build_rag_chain(transcript: str):
-    vector_store = build_vector_store(transcript)
+def build_rag_chain(transcript: str, session_id: str | None = None):
+    vector_store = build_vector_store(transcript, session_id=session_id)
     retriever = get_retriever(vector_store, k=4)
     return _make_chain(retriever)
 

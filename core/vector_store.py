@@ -15,8 +15,20 @@ def get_embeddings():
     )
 
 
-def build_vector_store(transcript : str)->Chroma:
+def build_vector_store(transcript : str, session_id: str | None = None)->Chroma:
+    """Index a transcript for chat.
+
+    session_id=None (CLI): one shared collection, saved to disk in CHROMA_DIR.
+    session_id given (web app): a private in-memory collection for that browser
+    session only, so users never see each other's videos and nothing is written to disk.
+    """
     print("Building vector Store")
+
+    if session_id is None:
+        collection_name, persist_directory = COLLECTION_NAME, CHROMA_DIR
+    else:
+        # In-memory stores share one backend per process: the unique name keeps them apart
+        collection_name, persist_directory = f"video_{session_id}", None
 
     splitter = RecursiveCharacterTextSplitter(
         chunk_size = 500,
@@ -31,18 +43,18 @@ def build_vector_store(transcript : str)->Chroma:
 
     embeddings = get_embeddings()
 
-    # Remove the previous video's chunks so videos never mix
+    # Remove the previous video's chunks (this session's only) so videos never mix
     Chroma(
-        collection_name=COLLECTION_NAME,
+        collection_name=collection_name,
         embedding_function=embeddings,
-        persist_directory=CHROMA_DIR,
+        persist_directory=persist_directory,
     ).delete_collection()
 
     vector_store = Chroma.from_documents(
         documents= docs,
         embedding=embeddings,
-        collection_name=COLLECTION_NAME,
-        persist_directory=CHROMA_DIR
+        collection_name=collection_name,
+        persist_directory=persist_directory,
     )
 
     return vector_store

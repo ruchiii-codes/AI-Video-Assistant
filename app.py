@@ -1,9 +1,11 @@
+import uuid
+
 import streamlit as st
 from yt_dlp.utils import DownloadError
 
 from core.rag_engine import ask_question
 from main import SUPPORTED_LANGUAGES, EmptyTranscriptError, run_pipeline
-from utils.uploads import save_upload
+from utils.uploads import temporary_upload
 
 # Input modes: written once here, used everywhere below
 URL_MODE = "YouTube URL"
@@ -19,6 +21,8 @@ st.set_page_config(
 # Initialize session state (survives every rerun)
 st.session_state.setdefault("result", None)
 st.session_state.setdefault("chat_history", [])
+# Random ID per browser session: gives this user a private chat index
+st.session_state.setdefault("session_id", uuid.uuid4().hex)
 
 # Sidebar
 with st.sidebar:
@@ -69,7 +73,12 @@ def analyse_video(source: str, language: str) -> None:
             st.write(f"⏳ {message}")
 
         try:
-            result = run_pipeline(source, language, on_step=show_step)
+            result = run_pipeline(
+                source,
+                language,
+                on_step=show_step,
+                session_id=st.session_state.session_id,
+            )
         except EmptyTranscriptError as e:
             status.update(label="No speech found", state="error")
             st.warning(str(e))
@@ -97,9 +106,13 @@ if analyse:
     elif input_mode == UPLOAD_MODE and uploaded_file is None:
         st.error("Please upload an audio or video file.")
 
+    elif input_mode == URL_MODE:
+        analyse_video(url.strip(), language)
+
     else:
-        source = url.strip() if input_mode == URL_MODE else save_upload(uploaded_file)
-        analyse_video(source, language)
+        # The saved copy of the upload is deleted after analysis, also on errors
+        with temporary_upload(uploaded_file) as source:
+            analyse_video(source, language)
 
 result = st.session_state.result
 
