@@ -138,3 +138,39 @@ def test_run_pipeline_returns_expected_keys(fake_pipeline):
     }
 
 
+def test_run_pipeline_reports_progress_before_each_step(fake_pipeline):
+    calls, _ = fake_pipeline
+
+    # Progress messages go into the SAME list as the fake steps,
+    # so we can check each message arrives right BEFORE its step runs
+    run_pipeline("video.mp4", on_step=lambda message: calls.append(f"step:{message}"))
+
+    assert calls == [
+        "step:Preparing audio",
+        "process_input",
+        "step:Transcribing audio",
+        "transcribe_all",
+        "step:Generating title",
+        "generate_title",
+        "step:Summarizing",
+        "summarize",
+        "step:Extracting action items, decisions and questions",
+        "extract_action_items",
+        "extract_key_decisions",
+        "extract_questions",
+        "step:Building chat index",
+        "build_rag_chain",
+    ]
+
+
+def test_run_pipeline_progress_stops_at_empty_transcript(fake_pipeline, monkeypatch):
+    monkeypatch.setattr(main, "transcribe_all", lambda chunks, language="english": "")
+    messages = []
+
+    with pytest.raises(EmptyTranscriptError):
+        run_pipeline("silent_video.mp4", on_step=messages.append)
+
+    # The UI must not show "Generating title" etc. for a silent video
+    assert messages == ["Preparing audio", "Transcribing audio"]
+
+

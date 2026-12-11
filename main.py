@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 from dotenv import load_dotenv
 
 from core.extractor import (
@@ -19,11 +21,21 @@ class EmptyTranscriptError(ValueError):
     """Raised when transcription produced no text (silent video or failed transcription)."""
 
 
-def run_pipeline(source :str, language :str = "english") -> dict:
+def run_pipeline(
+    source: str,
+    language: str = "english",
+    on_step: Callable[[str], None] | None = None,
+) -> dict:
+    def step(message: str) -> None:
+        if on_step is not None:
+            on_step(message)
+
     print("starting AI Video Assistant")
 
+    step("Preparing audio")
     chunks = process_input(source)
 
+    step("Transcribing audio")
     transcript = transcribe_all(chunks, language = language)
 
     # Stop before any Groq call or Chroma build if there is nothing to analyse
@@ -34,11 +46,15 @@ def run_pipeline(source :str, language :str = "english") -> dict:
 
     print(f"raw transcription (first 300 characters) {transcript[:300]}")
 
+    step("Generating title")
     title = generate_title(transcript)
+    step("Summarizing")
     summary = summarize(transcript)
+    step("Extracting action items, decisions and questions")
     action_item = extract_action_items(transcript)
     decisions = extract_key_decisions(transcript)
     questions = extract_questions(transcript)
+    step("Building chat index")
     rag_chain = build_rag_chain(transcript)
 
     return {
