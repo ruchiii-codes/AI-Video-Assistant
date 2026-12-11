@@ -24,7 +24,7 @@ jobs:
 
       - name: Run Ruff
         run: ruff check .
-  
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -40,7 +40,7 @@ jobs:
           cache: pip
           cache-dependency-path: |
             requirements.txt
-            requirements-dev.txt  
+            requirements-dev.txt
 
       - name: Install CPU-only PyTorch
         run: pip install torch --index-url https://download.pytorch.org/whl/cpu
@@ -49,4 +49,56 @@ jobs:
         run: pip install -r requirements.txt -r requirements-dev.txt
 
       - name: Run tests
-        run: pytest -v      
+        run: pytest -v
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: [lint, test]
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      # Build only (no registry push yet). Layers are cached between runs.
+      - name: Build image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          push: false
+          tags: video-agent:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Check FFmpeg, packages and baked-in models
+        run: |
+          docker run --rm video-agent:ci ffmpeg -version | head -n 1
+          docker run --rm -e HF_HUB_OFFLINE=1 video-agent:ci python -c "
+          import os, torch, whisper, chromadb, streamlit
+          from sentence_transformers import SentenceTransformer
+          assert torch.version.cuda is None, 'CUDA torch was installed'
+          assert os.path.exists(os.path.expanduser('~/.cache/whisper/base.pt')), 'Whisper model missing'
+          SentenceTransformer('all-MiniLM-L6-v2')
+          print('torch', torch.__version__, '| models OK')
+          "
+
+      - name: Start the app without API keys and wait until healthy
+        run: |
+          docker run -d --name app -p 8501:8501 video-agent:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8501/_stcore/health; then
+              echo " - app is healthy"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs app
+          exit 1
+
+      - name: Stop the app
+        if: always()
+        run: docker rm -f app || true

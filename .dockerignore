@@ -1,0 +1,35 @@
+# Secrets - never bake into the image
+.env
+.env.*
+.streamlit/secrets.toml
+
+# Local environments and caches
+venv/
+.venv/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Git, CI and editor files
+.git/
+.gitignore
+.github/
+.vscode/
+.DS_Store
+
+# Runtime data (created fresh inside the container)
+chroma_db/
+downloads/
+*.mp3
+*.mp4
+*.wav
+*.m4a
+*.webm
+
+# Not needed to run the app
+tests/
+test.py
+requirements-dev.txt
+Dockerfile
+.dockerignore
