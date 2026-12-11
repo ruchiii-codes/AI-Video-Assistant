@@ -1,0 +1,201 @@
+from pathlib import Path
+
+import pytest
+from streamlit.testing.v1 import AppTest
+from yt_dlp.utils import DownloadError
+
+import core.rag_engine
+import main
+from utils.uploads import save_upload
+
+APP_PATH = str(Path(__file__).resolve().parent.parent / "app.py")
+
+FAKE_RESULT = {
+    "title": "Sprint Planning Meeting",
+    "transcript": "We agreed to launch the beta on 15th January.",
+    "summary": "- Beta launch moved to 15th January",
+    "action_items": "1. Rahul fixes the login bug by Friday",
+    "key_decisions": "1. Launch the beta on 15th January",
+    "open_questions": "1. Firebase or own server for notifications?",
+    "rag_chain": "FAKE_CHAIN",
+}
+
+
+@pytest.fixture
+def fake_app(monkeypatch):
+    """The real app.py, with run_pipeline and ask_question replaced by fakes."""
+    calls = {"pipeline": [], "questions": []}
+
+    def fake_run_pipeline(source, language="english", on_step=None):
+        calls["pipeline"].append((source, language, on_step is not None))
+        if on_step is not None:
+            on_step("Preparing audio")
+            on_step("Transcribing audio")
+        return dict(FAKE_RESULT)
+
+    def fake_ask_question(rag_chain, question):
+        calls["questions"].append((rag_chain, question))
+        return f"Answer to: {question}"
+
+    # app.py does `from main import run_pipeline` on every run, so patching
+    # the attribute on the module makes the app pick up the fake
+    monkeypatch.setattr(main, "run_pipeline", fake_run_pipeline)
+    monkeypatch.setattr(core.rag_engine, "ask_question", fake_ask_question)
+
+    at = AppTest.from_file(APP_PATH, default_timeout=60)
+    at.run()
+    return at, calls
+
+
+def analyse_url(at, url="https://www.youtube.com/watch?v=abc123", language=None):
+    if language:
+        at.selectbox[0].set_value(language)
+    at.text_input[0].input(url)
+    analyse_button(at).click().run()
+
+
+def analyse_button(at):
+    # Main-area buttons (e.g. "Clear chat") are listed first, so look in the sidebar
+    return at.sidebar.button[0]
+
+
+def all_markdown(at):
+    return " ".join(m.value for m in at.markdown)
+
+
+def chat_messages(at):
+    return [(msg.name, msg.markdown[0].value) for msg in at.chat_message]
+
+
+def test_start_page_shows_hint_and_no_results(fake_app):
+    at, calls = fake_app
+
+    assert not at.exception
+    assert "Choose a YouTube URL" in at.info[0].value
+    assert len(at.chat_input) == 0
+    assert calls["pipeline"] == []
+
+
+def test_empty_url_shows_error_and_does_not_run_pipeline(fake_app):
+    at, calls = fake_app
+
+    analyse_button(at).click().run()
+
+    assert at.error[0].value == "Please enter a YouTube URL."
+    assert calls["pipeline"] == []
+
+
+def test_valid_url_runs_pipeline_and_shows_results(fake_app):
+    at, calls = fake_app
+
+    analyse_url(at)
+
+    assert not at.exception
+    assert calls["pipeline"] == [("https://www.youtube.com/watch?v=abc123", "english", True)]
+    assert at.main.header[0].value == FAKE_RESULT["title"]
+    text = all_markdown(at)
+    for key in ("summary", "action_items", "key_decisions", "open_questions"):
+        assert FAKE_RESULT[key] in text
+    assert "⏳ Transcribing audio" in text  # live progress from on_step
+    assert FAKE_RESULT["transcript"] in at.code[0].value
+
+
+def test_hinglish_is_passed_to_pipeline(fake_app):
+    at, calls = fake_app
+
+    analyse_url(at, language="hinglish")
+
+    assert calls["pipeline"][0][1] == "hinglish"
+
+
+def test_empty_transcript_shows_warning_and_no_results(fake_app, monkeypatch):
+    at, _ = fake_app
+
+    def silent(source, language="english", on_step=None):
+        raise main.EmptyTranscriptError("No speech detected in the audio.")
+
+    monkeypatch.setattr(main, "run_pipeline", silent)
+    analyse_url(at)
+
+    assert not at.exception
+    assert "No speech detected" in at.warning[0].value
+    assert len(at.main.header) == 0
+    assert len(at.chat_input) == 0
+
+
+def test_download_error_shows_friendly_message(fake_app, monkeypatch):
+    at, _ = fake_app
+
+    def blocked(source, language="english", on_step=None):
+        raise DownloadError("HTTP Error 403")
+
+    monkeypatch.setattr(main, "run_pipeline", blocked)
+    analyse_url(at)
+
+    assert not at.exception
+    assert "Couldn't download this YouTube video" in at.error[0].value
+    assert len(at.main.header) == 0
+
+
+def test_chat_answers_and_history_survives_reruns(fake_app):
+    at, calls = fake_app
+    analyse_url(at)
+
+    at.chat_input[0].set_value("When is the launch?").run()
+
+    assert calls["questions"] == [("FAKE_CHAIN", "When is the launch?")]
+    expected = [("user", "When is the launch?"), ("assistant", "Answer to: When is the launch?")]
+    assert chat_messages(at) == expected
+
+    at.run()  # any later interaction reruns the script
+
+    assert chat_messages(at) == expected
+    assert len(calls["pipeline"]) == 1  # the pipeline did NOT run again
+
+
+def test_clear_chat_empties_history_but_keeps_results(fake_app):
+    at, _ = fake_app
+    analyse_url(at)
+    at.chat_input[0].set_value("Hello?").run()
+
+    clear = next(b for b in at.button if "Clear chat" in b.label)
+    clear.click().run()
+
+    assert chat_messages(at) == []
+    assert at.main.header[0].value == FAKE_RESULT["title"]
+
+
+def test_new_analysis_resets_chat(fake_app):
+    at, calls = fake_app
+    analyse_url(at)
+    at.chat_input[0].set_value("Hello?").run()
+
+    analyse_button(at).click().run()  # Analyse again (same URL still in the box)
+
+    assert len(calls["pipeline"]) == 2
+    assert chat_messages(at) == []
+
+
+class FakeUpload:
+    def __init__(self, name, data):
+        self.name = name
+        self._data = data
+
+    def getbuffer(self):
+        return memoryview(self._data)
+
+
+def test_save_upload_writes_file(tmp_path):
+    path = save_upload(FakeUpload("meeting.mp3", b"audio-bytes"), folder=tmp_path)
+
+    assert Path(path) == tmp_path / "meeting.mp3"
+    assert Path(path).read_bytes() == b"audio-bytes"
+
+
+@pytest.mark.parametrize("name", ["../../evil.mp3", "..", ""])
+def test_save_upload_cannot_escape_folder(tmp_path, name):
+    folder = tmp_path / "uploads"
+
+    path = Path(save_upload(FakeUpload(name, b"x"), folder=folder))
+
+    assert path.parent == folder
