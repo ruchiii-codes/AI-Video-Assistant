@@ -1,3 +1,4 @@
+import time
 from pathlib import Path
 
 import pytest
@@ -6,6 +7,7 @@ from yt_dlp.utils import DownloadError
 
 import core.rag_engine
 import main
+from utils import auth
 from utils.uploads import save_upload, temporary_upload
 
 APP_PATH = str(Path(__file__).resolve().parent.parent / "app.py")
@@ -198,6 +200,87 @@ def test_each_browser_session_gets_its_own_id(fake_app):
 
     first, second = calls["session_ids"]
     assert first != second
+
+
+# Password protection
+
+PASSWORD = "correct horse battery staple"
+TEST_DELAY = 0.0123  # a recognisable value, so the test can spot the app's delay
+
+
+@pytest.fixture
+def locked_app(fake_app, monkeypatch):
+    """The app with APP_PASSWORD set; time.sleep(TEST_DELAY) is recorded, not slept."""
+    monkeypatch.setenv("APP_PASSWORD", PASSWORD)
+    monkeypatch.setattr(auth, "WRONG_PASSWORD_DELAY", TEST_DELAY)
+    delays = []
+    real_sleep = time.sleep
+
+    def recording_sleep(seconds):
+        if seconds == TEST_DELAY:
+            delays.append(seconds)
+        else:
+            real_sleep(seconds)  # Streamlit's own waits still work
+
+    monkeypatch.setattr(time, "sleep", recording_sleep)
+
+    at, calls = fake_app
+    at.run()
+    return at, calls, delays
+
+
+def enter_password(at, password):
+    at.text_input[0].input(password)
+    at.button[0].click().run()
+
+
+def test_password_screen_hides_the_whole_app(locked_app):
+    at, calls, _ = locked_app
+
+    assert not at.exception
+    assert at.text_input[0].label == "Password"
+    assert len(at.sidebar.button) == 0  # no Analyse button
+    assert len(at.radio) == 0  # no input choices
+    assert len(at.error) == 0  # no error before trying
+    assert calls["pipeline"] == []
+
+
+def test_wrong_password_keeps_the_app_locked(locked_app):
+    at, calls, delays = locked_app
+
+    enter_password(at, "wrong password")
+
+    assert at.error[0].value == "Incorrect password."
+    assert len(at.sidebar.button) == 0
+    assert delays == [TEST_DELAY]  # guessing is slowed down
+    assert calls["pipeline"] == []
+
+
+def test_correct_password_unlocks_and_stays_unlocked(locked_app):
+    at, calls, delays = locked_app
+
+    enter_password(at, PASSWORD)
+    assert len(at.error) == 0
+    assert delays == []
+
+    analyse_url(at)  # the sidebar is now available
+    at.run()  # later reruns must not ask again
+
+    assert len(calls["pipeline"]) == 1
+    assert at.main.header[0].value == FAKE_RESULT["title"]
+
+
+@pytest.mark.parametrize("marker", ["HF_SPACE_ID", "SPACE_ID"])
+def test_on_hugging_face_without_password_the_app_is_disabled(fake_app, monkeypatch, marker):
+    monkeypatch.setenv(marker, "owner/space")
+    at, calls = fake_app
+
+    at.run()
+
+    assert "APP_PASSWORD is missing" in at.error[0].value
+    assert len(at.text_input) == 0  # no way in, not even a password box
+    assert len(at.sidebar.button) == 0
+    assert calls["pipeline"] == []
 
 
 class FakeUpload:

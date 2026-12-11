@@ -4,9 +4,13 @@ from langchain_core.embeddings import DeterministicFakeEmbedding
 
 @pytest.fixture(autouse=True)
 def no_api_keys(monkeypatch):
-    """Remove real API keys so no test can call a real service."""
-    monkeypatch.delenv("GROQ_API_KEY", raising=False)
-    monkeypatch.delenv("SARVAM_API_KEY", raising=False)
+    """Remove real API keys so no test can call a real service.
+
+    Also remove the app password and Hugging Face markers, so a password in
+    the developer's own .env can never lock the app during tests.
+    """
+    for name in ("GROQ_API_KEY", "SARVAM_API_KEY", "APP_PASSWORD", "HF_SPACE_ID", "SPACE_ID"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture

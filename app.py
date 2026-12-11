@@ -1,3 +1,4 @@
+import time
 import uuid
 
 import streamlit as st
@@ -5,6 +6,7 @@ from yt_dlp.utils import DownloadError
 
 from core.rag_engine import ask_question
 from main import SUPPORTED_LANGUAGES, EmptyTranscriptError, run_pipeline
+from utils import auth
 from utils.uploads import temporary_upload
 
 # Input modes: written once here, used everywhere below
@@ -23,6 +25,36 @@ st.session_state.setdefault("result", None)
 st.session_state.setdefault("chat_history", [])
 # Random ID per browser session: gives this user a private chat index
 st.session_state.setdefault("session_id", uuid.uuid4().hex)
+st.session_state.setdefault("authenticated", False)
+
+
+def require_password() -> None:
+    """Show a password screen and stop the page until the right password is entered."""
+    expected = auth.get_app_password()
+
+    if expected is None:
+        if auth.running_on_hugging_face():
+            # Fail closed: a forgotten secret must never leave the app (and API keys) open
+            st.error("This app is not configured: APP_PASSWORD is missing.")
+            st.stop()
+        return  # local development without a password
+
+    if st.session_state.authenticated:
+        return
+
+    st.title("🎬 AI Video Assistant")
+    with st.form("login"):
+        entered = st.text_input("Password", type="password")
+        if st.form_submit_button("Unlock"):
+            if auth.is_correct_password(entered, expected):
+                st.session_state.authenticated = True
+                st.rerun()
+            time.sleep(auth.WRONG_PASSWORD_DELAY)
+            st.error("Incorrect password.")
+    st.stop()
+
+
+require_password()
 
 # Sidebar
 with st.sidebar:
