@@ -1,12 +1,21 @@
 import time
 import uuid
 
+import groq
 import streamlit as st
 from yt_dlp.utils import DownloadError
 
 from core.rag_engine import ask_question
-from main import SUPPORTED_LANGUAGES, EmptyTranscriptError, run_pipeline
+from main import (
+    SERVICE_ERRORS,
+    SUPPORTED_LANGUAGES,
+    EmptyTranscriptError,
+    error_message,
+    missing_api_keys,
+    run_pipeline,
+)
 from utils import auth
+from utils.audio_processor import AudioTooLongError, max_audio_minutes, minutes_text
 from utils.uploads import temporary_upload
 
 # Input modes: written once here, used everywhere below
@@ -81,6 +90,8 @@ with st.sidebar:
         )
         url = ""
 
+    st.caption(f"Maximum length: {minutes_text(max_audio_minutes())}")
+
     # Language selection
     language = st.selectbox(
         "Select language",
@@ -115,12 +126,21 @@ def analyse_video(source: str, language: str) -> None:
             status.update(label="No speech found", state="error")
             st.warning(str(e))
             return
+        except AudioTooLongError as e:
+            status.update(label="Audio too long", state="error")
+            st.error(str(e))
+            return
         except DownloadError:
             status.update(label="Download failed", state="error")
             st.error(
                 "Couldn't download this YouTube video. "
                 "Check the URL, or upload the file instead."
             )
+            return
+        except SERVICE_ERRORS as e:
+            print(f"Analysis failed: {e!r}")  # details for the terminal only
+            status.update(label="Analysis failed", state="error")
+            st.error(error_message(e))
             return
 
         status.update(label="Analysis complete", state="complete", expanded=False)
@@ -137,6 +157,12 @@ if analyse:
 
     elif input_mode == UPLOAD_MODE and uploaded_file is None:
         st.error("Please upload an audio or video file.")
+
+    elif missing := missing_api_keys(language):
+        st.error(
+            f"Missing API key: {', '.join(missing)}. "
+            "Add it to your .env file (see .env.example) and restart the app."
+        )
 
     elif input_mode == URL_MODE:
         analyse_video(url.strip(), language)
@@ -187,11 +213,19 @@ else:
         with st.chat_message("user"):
             st.markdown(question)
         with st.chat_message("assistant"):
-            with st.spinner("Thinking…"):
-                answer = ask_question(result["rag_chain"], question)
-            st.markdown(answer)
-        st.session_state.chat_history.append({"role": "user", "content": question})
-        st.session_state.chat_history.append({"role": "assistant", "content": answer})
+            try:
+                with st.spinner("Thinking…"):
+                    answer = ask_question(result["rag_chain"], question)
+            except groq.GroqError as e:
+                print(f"Chat failed: {e!r}")  # details for the terminal only
+                st.error(error_message(e))
+                answer = None
+            if answer is not None:
+                st.markdown(answer)
+        # A failed question is not saved, so it can simply be asked again
+        if answer is not None:
+            st.session_state.chat_history.append({"role": "user", "content": question})
+            st.session_state.chat_history.append({"role": "assistant", "content": answer})
 
     if st.session_state.chat_history and st.button("🗑️ Clear chat"):
         st.session_state.chat_history = []

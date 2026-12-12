@@ -1,10 +1,21 @@
+import wave
 from pathlib import Path
 
 import pytest
 from pydub import AudioSegment
 
 from utils import audio_processor
-from utils.audio_processor import convert_to_wav, download_youtube_audio, process_input
+from utils.audio_processor import (
+    DEFAULT_MAX_AUDIO_MINUTES,
+    AudioTooLongError,
+    check_audio_length,
+    convert_to_wav,
+    download_youtube_audio,
+    max_audio_minutes,
+    minutes_text,
+    process_input,
+    wav_duration_seconds,
+)
 
 
 @pytest.fixture
@@ -90,3 +101,90 @@ def test_download_youtube_audio_saves_into_output_dir(monkeypatch, work_dir):
 
     assert Path(received["outtmpl"]).parent == work_dir
     assert Path(path) == work_dir / "abc123.wav"
+
+
+# Maximum audio length
+
+
+def silent_wav(path, seconds, frame_rate=8000):
+    """A silent mono WAV of an exact length (written with the standard library)."""
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(frame_rate)
+        wav.writeframes(b"\x00\x00" * int(seconds * frame_rate))
+    return str(path)
+
+
+def test_wav_duration_seconds_is_exact(tmp_path):
+    path = silent_wav(tmp_path / "a.wav", 90)
+
+    assert wav_duration_seconds(path) == 90
+
+
+@pytest.mark.parametrize(
+    ("setting", "expected"),
+    [
+        (None, DEFAULT_MAX_AUDIO_MINUTES),  # not set
+        ("30", 30),
+        (" 40 ", 40),
+        ("", DEFAULT_MAX_AUDIO_MINUTES),
+        ("0", DEFAULT_MAX_AUDIO_MINUTES),
+        ("-5", DEFAULT_MAX_AUDIO_MINUTES),
+        ("abc", DEFAULT_MAX_AUDIO_MINUTES),
+        ("2.5", DEFAULT_MAX_AUDIO_MINUTES),
+    ],
+)
+def test_max_audio_minutes_setting(monkeypatch, setting, expected):
+    if setting is not None:
+        monkeypatch.setenv("MAX_AUDIO_MINUTES", setting)
+
+    assert max_audio_minutes() == expected
+
+
+def test_default_maximum_is_25_minutes():
+    assert DEFAULT_MAX_AUDIO_MINUTES == 25
+
+
+@pytest.mark.parametrize("seconds", [59, 60])  # exactly the limit is allowed
+def test_audio_up_to_the_limit_is_accepted(tmp_path, monkeypatch, seconds):
+    monkeypatch.setenv("MAX_AUDIO_MINUTES", "1")
+
+    check_audio_length(silent_wav(tmp_path / "a.wav", seconds))  # no error
+
+
+def test_audio_over_the_limit_is_rejected_with_both_lengths(tmp_path, monkeypatch):
+    monkeypatch.setenv("MAX_AUDIO_MINUTES", "1")
+
+    with pytest.raises(AudioTooLongError) as error:
+        check_audio_length(silent_wav(tmp_path / "a.wav", 61))
+
+    assert "This audio is 2 minutes long." in str(error.value)
+    assert "The maximum is 1 minute." in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("minutes", "text"), [(1, "1 minute"), (2, "2 minutes"), (25, "25 minutes")]
+)
+def test_minutes_text(minutes, text):
+    assert minutes_text(minutes) == text
+
+
+def test_default_limit_applies_when_not_set(tmp_path):
+    limit_seconds = DEFAULT_MAX_AUDIO_MINUTES * 60
+
+    check_audio_length(silent_wav(tmp_path / "ok.wav", limit_seconds, frame_rate=100))
+    with pytest.raises(AudioTooLongError):
+        check_audio_length(silent_wav(tmp_path / "long.wav", limit_seconds + 1, frame_rate=100))
+
+
+def test_too_long_audio_stops_before_chunking(tmp_path, monkeypatch, work_dir):
+    monkeypatch.setenv("MAX_AUDIO_MINUTES", "1")
+    source = silent_wav(tmp_path / "long.wav", 61)
+    chunked = []
+    monkeypatch.setattr(audio_processor, "chunk_audio", lambda path: chunked.append(path))
+
+    with pytest.raises(AudioTooLongError):
+        process_input(source, work_dir=str(work_dir))
+
+    assert chunked == []

@@ -1,7 +1,12 @@
+import os
 import tempfile
 from collections.abc import Callable
 
+import groq
+import requests
 from dotenv import load_dotenv
+from pydub.exceptions import CouldntDecodeError
+from yt_dlp.utils import DownloadError
 
 from core.extractor import (
     extract_action_items,
@@ -11,7 +16,7 @@ from core.extractor import (
 from core.rag_engine import ask_question, build_rag_chain
 from core.summarizer import generate_title, summarize
 from core.transcriber import transcribe_all
-from utils.audio_processor import process_input
+from utils.audio_processor import AudioTooLongError, process_input
 
 load_dotenv()
 
@@ -20,6 +25,49 @@ SUPPORTED_LANGUAGES = ("english", "hinglish")
 
 class EmptyTranscriptError(ValueError):
     """Raised when transcription produced no text (silent video or failed transcription)."""
+
+
+# API keys each language needs: checked before any slow work starts
+REQUIRED_API_KEYS = {
+    "english": ("GROQ_API_KEY",),
+    "hinglish": ("GROQ_API_KEY", "SARVAM_API_KEY"),
+}
+
+# Failures with a known cause: shown as a short message instead of a traceback
+SERVICE_ERRORS = (groq.GroqError, requests.RequestException, CouldntDecodeError)
+
+
+def missing_api_keys(language: str) -> list[str]:
+    """Names of the API keys this language needs that are not set."""
+    return [name for name in REQUIRED_API_KEYS[language] if not os.getenv(name)]
+
+
+def error_message(error: Exception) -> str:
+    """A short explanation for the user.
+
+    Fixed text only: never the error's own text, which could contain a raw
+    server response. The full details are printed to the terminal instead.
+    """
+    if isinstance(error, DownloadError):
+        return "Couldn't download this YouTube video. Check the URL, or use a local file instead."
+    if isinstance(error, CouldntDecodeError):
+        return "Couldn't read this file. Please use a valid audio or video file."
+    if isinstance(error, groq.AuthenticationError):
+        return "Groq rejected the API key. Check GROQ_API_KEY in your .env file."
+    if isinstance(error, groq.RateLimitError):
+        return "Groq's rate limit was reached. Please wait a minute and try again."
+    if isinstance(error, groq.APIStatusError) and error.status_code == 413:
+        return "The transcript is too large for the AI service to process in one request."
+    if isinstance(error, groq.APIConnectionError):
+        return "Couldn't reach Groq. Check your internet connection and try again."
+    if isinstance(error, groq.GroqError):
+        return "The AI service (Groq) returned an error. Please try again."
+    if isinstance(error, requests.RequestException):
+        return (
+            "Sarvam AI couldn't transcribe the audio. Check SARVAM_API_KEY "
+            "and your internet connection, then try again."
+        )
+    return "Something went wrong. See the terminal for details."
 
 
 def run_pipeline(
@@ -87,6 +135,13 @@ def cli():
         if language in SUPPORTED_LANGUAGES:
             break
         print(f"❌ Unsupported language '{language}'. Please type one of: {', '.join(SUPPORTED_LANGUAGES)}.")
+
+    # Stop now, not after a long transcription, if a needed key is missing
+    missing = missing_api_keys(language)
+    if missing:
+        print(f"❌ Missing API key: {', '.join(missing)}. Add it to your .env file (see .env.example).")
+        raise SystemExit(1)
+
     result = run_pipeline(source, language)
 
     print("\n" + "=" * 60)
@@ -114,8 +169,14 @@ def cli():
 if __name__ == "__main__":
     try:
         cli()
-    except EmptyTranscriptError as e:
+    except (EmptyTranscriptError, AudioTooLongError) as e:
         print(f"\n❌ {e}")
+        raise SystemExit(1)
+    except (DownloadError, *SERVICE_ERRORS) as e:
+        print(f"\n❌ {error_message(e)}")
+        # Raw details can include server responses: shown only when asked for (DEBUG=1)
+        if os.getenv("DEBUG") == "1":
+            print(f"Details: {e!r}")
         raise SystemExit(1)
     except (KeyboardInterrupt, EOFError):
         # Ctrl+C, or Ctrl+Z then Enter on Windows (Ctrl+D on Mac/Linux)

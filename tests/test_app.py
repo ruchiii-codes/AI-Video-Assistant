@@ -1,13 +1,18 @@
 import time
 from pathlib import Path
 
+import groq
+import httpx
 import pytest
+import requests
+from pydub.exceptions import CouldntDecodeError
 from streamlit.testing.v1 import AppTest
 from yt_dlp.utils import DownloadError
 
 import core.rag_engine
 import main
 from utils import auth
+from utils.audio_processor import AudioTooLongError
 from utils.uploads import save_upload, temporary_upload
 
 APP_PATH = str(Path(__file__).resolve().parent.parent / "app.py")
@@ -21,6 +26,18 @@ FAKE_RESULT = {
     "open_questions": "1. Firebase or own server for notifications?",
     "rag_chain": "FAKE_CHAIN",
 }
+
+FAKE_KEY = "test-key-not-real"
+# Raw text inside an error (like a server response): must never reach the page
+RAW_DETAIL = "RAW-SERVER-DETAIL-12345"
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+
+
+def groq_status_error(error_class, status):
+    """A Groq API error as the groq SDK raises it, carrying a raw response body."""
+    request = httpx.Request("POST", GROQ_URL)
+    response = httpx.Response(status, request=request, json={"error": RAW_DETAIL})
+    return error_class(f"Error code: {status} - {RAW_DETAIL}", response=response, body=None)
 
 
 @pytest.fixture
@@ -44,6 +61,9 @@ def fake_app(monkeypatch):
     # the attribute on the module makes the app pick up the fake
     monkeypatch.setattr(main, "run_pipeline", fake_run_pipeline)
     monkeypatch.setattr(core.rag_engine, "ask_question", fake_ask_question)
+    # Fake keys pass the app's key check; the fakes above never use them
+    monkeypatch.setenv("GROQ_API_KEY", FAKE_KEY)
+    monkeypatch.setenv("SARVAM_API_KEY", FAKE_KEY)
 
     at = AppTest.from_file(APP_PATH, default_timeout=60)
     at.run()
@@ -138,6 +158,160 @@ def test_download_error_shows_friendly_message(fake_app, monkeypatch):
     assert not at.exception
     assert "Couldn't download this YouTube video" in at.error[0].value
     assert len(at.main.header) == 0
+
+
+def test_too_long_audio_shows_its_message_and_no_results(fake_app, monkeypatch):
+    at, _ = fake_app
+    message = "This audio is 47 minutes long. The maximum is 25 minutes."
+
+    def too_long(source, language="english", on_step=None, session_id=None):
+        raise AudioTooLongError(message)
+
+    monkeypatch.setattr(main, "run_pipeline", too_long)
+    analyse_url(at)
+
+    assert not at.exception
+    assert at.error[0].value == message
+    assert len(at.main.header) == 0
+    assert len(at.chat_input) == 0
+
+
+@pytest.mark.parametrize(
+    ("setting", "shown"),
+    [(None, "25 minutes"), ("40", "40 minutes"), ("1", "1 minute")],
+)
+def test_sidebar_shows_the_maximum_length(fake_app, monkeypatch, setting, shown):
+    at, _ = fake_app
+    if setting is not None:
+        monkeypatch.setenv("MAX_AUDIO_MINUTES", setting)
+
+    at.run()
+
+    assert f"Maximum length: {shown}" in [c.value for c in at.caption]
+
+
+# Missing API keys and service errors
+
+
+def page_text(at):
+    """All text the user can read on the page."""
+    elements = [*at.error, *at.warning, *at.info, *at.markdown, *at.code]
+    return " ".join(str(element.value) for element in elements)
+
+
+@pytest.mark.parametrize("language", ["english", "hinglish"])
+def test_missing_groq_key_stops_before_the_pipeline(fake_app, monkeypatch, language):
+    at, calls = fake_app
+    monkeypatch.delenv("GROQ_API_KEY")
+
+    analyse_url(at, language=language)
+
+    assert not at.exception
+    assert "Missing API key" in at.error[0].value
+    assert "GROQ_API_KEY" in at.error[0].value
+    assert calls["pipeline"] == []
+
+
+def test_hinglish_without_sarvam_key_stops_before_the_pipeline(fake_app, monkeypatch):
+    at, calls = fake_app
+    monkeypatch.delenv("SARVAM_API_KEY")
+
+    analyse_url(at, language="hinglish")
+
+    message = at.error[0].value
+    assert "SARVAM_API_KEY" in message
+    assert "GROQ_API_KEY" not in message  # that one is set
+    assert FAKE_KEY not in page_text(at)  # key names only, never key values
+    assert calls["pipeline"] == []
+
+
+def test_english_does_not_need_sarvam_key(fake_app, monkeypatch):
+    at, calls = fake_app
+    monkeypatch.delenv("SARVAM_API_KEY")
+
+    analyse_url(at, language="english")
+
+    assert len(at.error) == 0
+    assert len(calls["pipeline"]) == 1
+
+
+@pytest.mark.parametrize(
+    ("make_error", "expected"),
+    [
+        pytest.param(
+            lambda: groq_status_error(groq.AuthenticationError, 401),
+            "Groq rejected the API key",
+            id="groq-wrong-key",
+        ),
+        pytest.param(
+            lambda: groq_status_error(groq.RateLimitError, 429),
+            "rate limit",
+            id="groq-rate-limit",
+        ),
+        pytest.param(
+            lambda: groq_status_error(groq.APIStatusError, 413),
+            "too large for the AI service",
+            id="groq-too-large",
+        ),
+        pytest.param(
+            lambda: groq.APIConnectionError(message=RAW_DETAIL, request=httpx.Request("POST", GROQ_URL)),
+            "Couldn't reach Groq",
+            id="groq-no-connection",
+        ),
+        pytest.param(
+            lambda: requests.HTTPError(f"403 Client Error: {RAW_DETAIL}"),
+            "Sarvam AI couldn't transcribe",
+            id="sarvam-http-error",
+        ),
+        pytest.param(
+            lambda: CouldntDecodeError(f"Decoding failed. ffmpeg returned error code: 1 {RAW_DETAIL}"),
+            "Couldn't read this file",
+            id="unreadable-file",
+        ),
+    ],
+)
+def test_service_errors_show_a_friendly_message(fake_app, monkeypatch, make_error, expected):
+    at, _ = fake_app
+
+    def failing(source, language="english", on_step=None, session_id=None):
+        raise make_error()
+
+    monkeypatch.setattr(main, "run_pipeline", failing)
+    analyse_url(at)
+
+    assert not at.exception  # no traceback on the page
+    assert expected in at.error[0].value
+    assert RAW_DETAIL not in page_text(at)  # no raw server text either
+    assert len(at.main.header) == 0  # no half-finished results
+    assert len(at.chat_input) == 0
+
+
+def test_chat_error_shows_message_and_the_next_question_works(fake_app, monkeypatch):
+    at, _ = fake_app
+    analyse_url(at)
+    at.chat_input[0].set_value("First?").run()
+
+    def failing(rag_chain, question):
+        raise groq_status_error(groq.RateLimitError, 429)
+
+    monkeypatch.setattr(core.rag_engine, "ask_question", failing)
+    at.chat_input[0].set_value("Second?").run()
+
+    assert not at.exception
+    assert "rate limit" in at.error[0].value
+    assert RAW_DETAIL not in page_text(at)
+    assert at.main.header[0].value == FAKE_RESULT["title"]  # results stay
+    assert len(at.session_state["chat_history"]) == 2  # failed question not saved
+
+    monkeypatch.setattr(core.rag_engine, "ask_question", lambda chain, q: f"Answer to: {q}")
+    at.chat_input[0].set_value("Third?").run()
+
+    assert chat_messages(at) == [
+        ("user", "First?"),
+        ("assistant", "Answer to: First?"),
+        ("user", "Third?"),
+        ("assistant", "Answer to: Third?"),
+    ]
 
 
 def test_chat_answers_and_history_survives_reruns(fake_app):

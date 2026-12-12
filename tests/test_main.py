@@ -1,10 +1,21 @@
-
 from pathlib import Path
 
+import groq
+import httpx
 import pytest
+import requests
+from pydub.exceptions import CouldntDecodeError
+from yt_dlp.utils import DownloadError
 
 import main
-from main import EmptyTranscriptError, run_pipeline
+from main import (
+    REQUIRED_API_KEYS,
+    EmptyTranscriptError,
+    error_message,
+    missing_api_keys,
+    run_pipeline,
+)
+from utils.audio_processor import AudioTooLongError
 
 TRANSCRIPT = "We agreed to launch the beta on 15th January. " * 100
 
@@ -23,7 +34,7 @@ def fake_pipeline(monkeypatch):
         return TRANSCRIPT
 
     def make_fake(name):
-        # **options: build_rag_chain also receives session_id (checked in its own test)
+        # options: build_rag_chain also receives session_id (checked in its own test)
         def fake(transcript, **options):
             calls.append(name)
             received[name] = transcript
@@ -124,6 +135,21 @@ def test_run_pipeline_stops_on_empty_transcript(
         run_pipeline("silent_video.mp4")
 
     assert calls == []
+
+
+def test_run_pipeline_stops_on_too_long_audio(fake_pipeline, monkeypatch):
+    calls, _ = fake_pipeline
+
+    def too_long(source, work_dir=None):
+        calls.append("process_input")
+        raise AudioTooLongError("This audio is 47 minutes long. The maximum is 25 minutes.")
+
+    monkeypatch.setattr(main, "process_input", too_long)
+
+    with pytest.raises(AudioTooLongError):
+        run_pipeline("long_video.mp4")
+
+    assert calls == ["process_input"]  # no transcription, no Groq, no chat index
 
 
 def test_run_pipeline_returns_expected_keys(fake_pipeline):
@@ -265,5 +291,136 @@ def test_each_run_gets_its_own_temp_folder(fake_pipeline, monkeypatch):
 
     # Two users analysing the same video must never share (or delete) each other's files
     assert work_dirs[0] != work_dirs[1]
+
+
+# API key check and user-facing error messages
+
+# Raw text inside an error (like a server response): must never be shown to the user
+RAW_DETAIL = "RAW-SERVER-DETAIL-12345"
+GROQ_REQUEST = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+
+
+def groq_status_error(error_class, status):
+    response = httpx.Response(status, request=GROQ_REQUEST, json={"error": RAW_DETAIL})
+    return error_class(f"Error code: {status} - {RAW_DETAIL}", response=response, body=None)
+
+
+def test_every_supported_language_has_required_keys():
+    assert set(REQUIRED_API_KEYS) == set(main.SUPPORTED_LANGUAGES)
+
+
+@pytest.mark.parametrize(
+    ("language", "keys_set", "expected_missing"),
+    [
+        ("english", {}, ["GROQ_API_KEY"]),
+        ("english", {"GROQ_API_KEY": "k"}, []),
+        ("english", {"SARVAM_API_KEY": "k"}, ["GROQ_API_KEY"]),
+        ("english", {"GROQ_API_KEY": ""}, ["GROQ_API_KEY"]),  # empty counts as missing
+        ("hinglish", {}, ["GROQ_API_KEY", "SARVAM_API_KEY"]),
+        ("hinglish", {"GROQ_API_KEY": "k"}, ["SARVAM_API_KEY"]),
+        ("hinglish", {"SARVAM_API_KEY": "k"}, ["GROQ_API_KEY"]),
+        ("hinglish", {"GROQ_API_KEY": "k", "SARVAM_API_KEY": "k"}, []),
+    ],
+)
+def test_missing_api_keys(monkeypatch, language, keys_set, expected_missing):
+    for name, value in keys_set.items():
+        monkeypatch.setenv(name, value)
+
+    assert missing_api_keys(language) == expected_missing
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        pytest.param(DownloadError(RAW_DETAIL), "Couldn't download this YouTube video", id="download"),
+        pytest.param(CouldntDecodeError(RAW_DETAIL), "Couldn't read this file", id="unreadable-file"),
+        pytest.param(
+            groq_status_error(groq.AuthenticationError, 401), "Groq rejected the API key", id="groq-401"
+        ),
+        pytest.param(groq_status_error(groq.RateLimitError, 429), "rate limit", id="groq-429"),
+        pytest.param(
+            groq_status_error(groq.APIStatusError, 413), "too large for the AI service", id="groq-413"
+        ),
+        pytest.param(
+            groq_status_error(groq.InternalServerError, 500),
+            "The AI service (Groq) returned an error",
+            id="groq-500",
+        ),
+        pytest.param(
+            groq.APIConnectionError(message=RAW_DETAIL, request=GROQ_REQUEST),
+            "Couldn't reach Groq",
+            id="groq-no-connection",
+        ),
+        pytest.param(
+            groq.APITimeoutError(request=GROQ_REQUEST), "Couldn't reach Groq", id="groq-timeout"
+        ),
+        pytest.param(groq.GroqError(RAW_DETAIL), "The AI service (Groq) returned an error", id="groq-other"),
+        pytest.param(
+            requests.HTTPError(RAW_DETAIL), "Sarvam AI couldn't transcribe", id="sarvam-http-error"
+        ),
+        pytest.param(
+            requests.ConnectionError(RAW_DETAIL), "Sarvam AI couldn't transcribe", id="sarvam-no-connection"
+        ),
+        pytest.param(ValueError(RAW_DETAIL), "Something went wrong", id="unexpected"),
+    ],
+)
+def test_error_message_is_friendly_and_hides_raw_details(error, expected):
+    message = error_message(error)
+
+    assert expected in message
+    assert RAW_DETAIL not in message
+
+
+def test_413_message_does_not_guess_the_cause():
+    message = error_message(groq_status_error(groq.APIStatusError, 413))
+
+    for guess in ("free tier", "shorter video", "duration"):
+        assert guess not in message.lower()
+
+
+def fake_cli_input(monkeypatch, answers):
+    """Feed the CLI's input() prompts from a list."""
+    replies = iter(answers)
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(replies))
+
+
+def test_cli_stops_before_the_pipeline_when_a_key_is_missing(monkeypatch, capsys):
+    fake_cli_input(monkeypatch, ["video.mp4", "hinglish"])
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    calls = []
+    monkeypatch.setattr(main, "run_pipeline", lambda *args, **kwargs: calls.append(args))
+
+    with pytest.raises(SystemExit) as stop:
+        main.cli()
+
+    assert stop.value.code == 1
+    assert calls == []
+    output = capsys.readouterr().out
+    assert "Missing API key: SARVAM_API_KEY" in output
+    assert "GROQ_API_KEY" not in output
+
+
+def test_cli_runs_the_pipeline_when_keys_are_set(monkeypatch):
+    fake_cli_input(monkeypatch, ["video.mp4", "hinglish", "exit"])
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    monkeypatch.setenv("SARVAM_API_KEY", "k")
+    calls = []
+
+    def fake_run_pipeline(source, language="english"):
+        calls.append((source, language))
+        return {
+            "title": "t",
+            "summary": "s",
+            "action_items": "a",
+            "key_decisions": "d",
+            "open_questions": "q",
+            "rag_chain": None,
+        }
+
+    monkeypatch.setattr(main, "run_pipeline", fake_run_pipeline)
+
+    main.cli()
+
+    assert calls == [("video.mp4", "hinglish")]
 
 
