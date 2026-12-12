@@ -179,10 +179,3 @@ LICENSE              MIT license
 ## License
 
 MIT. See [LICENSE](LICENSE).
-
-## Acknowledgements
-
-The core idea follows [this YouTube tutorial](https://www.youtube.com/watch?v=xlYJhtL0qbQ).
-This version adds Hinglish support, session isolation, automatic cleanup, clear error
-handling, an audio length limit, password protection, a tested pipeline with CI, and
-Docker packaging.
