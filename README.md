@@ -1,42 +1,35 @@
----
-title: AI Video Assistant
-emoji: 🎬
-colorFrom: purple
-colorTo: indigo
-sdk: docker
-app_port: 8501
-pinned: false
-short_description: Summarise videos and chat with them using RAG
----
-
 # 🎬 AI Video Assistant
 
 [![CI](https://github.com/ruchiii-codes/AI-Video-Assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/ruchiii-codes/AI-Video-Assistant/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Turn a YouTube video or an uploaded recording into a title, a summary, action items,
-key decisions and open questions, then ask questions about it in a chat that answers
-**only** from what was actually said.
+key decisions and open questions, then chat with it. The chat answers **only** from
+what was actually said.
 
 ## Features
 
 - **Two inputs:** a YouTube URL, or an uploaded audio/video file (mp4, mp3, wav, m4a, webm).
 - **Two languages:** English is transcribed locally with Whisper. Hinglish is transcribed
   and translated to English with Sarvam AI.
-- **Meeting insights:** title, summary (map-reduce for long videos), action items,
-  key decisions and open questions, generated with an LLM on Groq.
+- **Video insights:** title, summary (map-reduce), action items, key decisions and
+  open questions, generated with an LLM on Groq.
 - **Chat with your video (RAG):** answers are grounded in the transcript. If the answer
   isn't there, the assistant says so instead of guessing.
-- **Private per user:** each browser session gets its own in-memory chat index, and
-  temporary audio files are deleted right after transcription.
-- **Password protection** for the hosted app.
-- **Tested and containerised:** pytest suite with mocked AI services, Docker image,
-  and GitHub Actions CI.
+- **Isolated per browser session:** each session gets its own in-memory chat index, and
+  temporary audio files are deleted after transcription.
+- **Clear errors:** missing API keys are caught before any slow work, and service errors
+  show short messages instead of tracebacks.
+- **Length limit:** audio longer than 25 minutes (configurable) is rejected before
+  transcription.
+- **Optional password** for the web app.
+- **Tested:** offline pytest suite with mocked AI services, Ruff, and GitHub Actions CI.
 
 ## How it works
 
 ```text
 YouTube URL / upload
-      │  yt-dlp + FFmpeg → 16 kHz mono WAV, 10-minute chunks
+      │  yt-dlp + FFmpeg → 16 kHz mono WAV → length check → 10-minute chunks
       ▼
 Transcription ── English: Whisper (local) · Hinglish: Sarvam AI (speech → English text)
       │
@@ -55,12 +48,14 @@ Transcription ── English: Whisper (local) · Hinglish: Sarvam AI (speech →
 | RAG | sentence-transformers `all-MiniLM-L6-v2`, ChromaDB |
 | UI | Streamlit |
 | Quality | pytest, Ruff, GitHub Actions |
-| Deployment | Docker, Hugging Face Spaces |
+| Packaging | Docker |
 
 ## Run it locally
 
 **Requirements:** Python 3.11, [FFmpeg](https://ffmpeg.org/download.html) on your PATH,
-and a free [Groq API key](https://console.groq.com). A Sarvam AI key is only needed for Hinglish.
+and a free [Groq API key](https://console.groq.com). A [Sarvam AI](https://www.sarvam.ai)
+key is only needed for Hinglish. For YouTube links, yt-dlp recommends a JavaScript runtime
+such as [Deno](https://deno.com); without one, downloads currently still work but show a warning.
 
 ```bash
 git clone https://github.com/ruchiii-codes/AI-Video-Assistant.git
@@ -75,13 +70,16 @@ pip install -r requirements.txt
 cp .env.example .env   # Windows: copy .env.example .env  — then add your keys
 ```
 
+Dependencies are pinned to tested versions. If YouTube downloads stop working, update
+yt-dlp with `pip install -U yt-dlp`.
+
 **Web app:**
 
 ```bash
 streamlit run app.py
 ```
 
-Open http://localhost:8501. If `APP_PASSWORD` is empty in `.env`, no password is asked locally.
+Open http://localhost:8501. If `APP_PASSWORD` is set in `.env`, the app asks for it first.
 
 **Command line:**
 
@@ -106,8 +104,25 @@ API keys are never baked into the image: they are passed at runtime.
 | `GROQ_API_KEY` | Yes | LLM for summaries, extraction and chat |
 | `SARVAM_API_KEY` | For Hinglish | Sarvam AI speech-to-text-translate |
 | `SARVAM_STT_MODEL` | No | Sarvam model (default `saaras:v2.5`) |
-| `WHISPER_MODEL` | No | `tiny`, `base`, `small`, … (Docker image default: `base`) |
-| `APP_PASSWORD` | On Hugging Face | Password for the web app. Without it, the hosted app stays locked. |
+| `WHISPER_MODEL` | No | `tiny`, `base`, `small`, … (default `small`; `.env.example` and Docker use `base`) |
+| `MAX_AUDIO_MINUTES` | No | Longest audio accepted, in minutes (default `25`) |
+| `APP_PASSWORD` | No | If set, the web app asks for this password first |
+| `DEBUG` | No | `1` shows technical error details in the command-line app |
+
+## Design decisions
+
+- **Grounded chat:** the RAG prompt only allows answers from the retrieved transcript
+  passages and says *"I could not find this information"* otherwise, instead of guessing.
+- **Session isolation:** each browser session gets its own uniquely named in-memory Chroma
+  collection, so users never see each other's videos. The chat index is never saved to disk;
+  uploads and intermediate audio go to temporary folders that are deleted afterwards,
+  also when an error occurs. (The command-line app saves its index to `chroma_db/`.)
+- **Fail fast, fail clearly:** API keys and audio length are checked before the slow steps.
+  Known service errors become short messages; raw server details never reach the user.
+- **One pipeline:** the web app and the command line both call the same `run_pipeline()`.
+- **Testable without API keys:** Whisper, Sarvam, Groq and the embedding model are replaced
+  with fakes, so the tests run offline in seconds.
+- **CPU-only PyTorch:** a much smaller install and Docker image than the default CUDA build.
 
 ## Tests and CI
 
@@ -119,8 +134,9 @@ pytest -v
 
 The tests run offline: Whisper, Sarvam, Groq and the embedding model are replaced with
 fakes, so no API keys or network are needed. GitHub Actions runs three jobs on every
-push and pull request: **lint** (Ruff), **test** (pytest) and **docker** (builds the image,
-checks FFmpeg and the bundled models, and confirms the app starts and is healthy).
+push and pull request to `main`: **lint** (Ruff), **test** (pytest) and **docker**
+(builds the image, checks FFmpeg and the bundled models, and confirms the app starts
+and is healthy).
 
 ## Project structure
 
@@ -135,25 +151,38 @@ core/
   rag_engine.py      Retrieval-augmented chat chain
   llm.py             Shared Groq model settings
 utils/
-  audio_processor.py Download, conversion to WAV, chunking
+  audio_processor.py Download, conversion to WAV, length check, chunking
   uploads.py         Safe handling of uploaded files
   auth.py            Password check for the web app
 tests/               pytest suite
 Dockerfile           Container image
+LICENSE              MIT license
 ```
 
 ## Known limitations
 
-- **YouTube on cloud servers:** YouTube often blocks downloads from data-centre IPs, so
-  YouTube links may fail on the hosted app. Uploading the file always works.
+- **Length:** 25 minutes by default. Each extraction step sends the whole transcript to
+  Groq in one request, so on free-tier accounts much longer videos may exceed per-request
+  limits.
+- **Speed:** transcription runs on the CPU. With Whisper `base`, a 10-minute talk took about
+  1 minute in testing. Groq rate limits add waiting time for longer videos.
+- **Hinglish:** the length limit was measured on English speech; Hinglish has not been
+  measured yet.
+- **YouTube:** downloads depend on yt-dlp keeping up with YouTube changes, and some
+  networks are blocked by YouTube. Uploading the file always works.
 - **Upload size:** up to 200 MB per file. For long videos, upload just the audio
   (for example `ffmpeg -i video.mp4 -vn -c:a aac audio.m4a`).
 - **Chat scope:** each answer uses the 4 most relevant transcript passages, so very broad
   questions about a long video may get partial answers.
-- **Speed:** transcription runs on CPU, so long videos take a few minutes.
+- **Memory:** chat indexes from closed browser tabs stay in memory until the app restarts.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
 
 ## Acknowledgements
 
 The core idea follows [this YouTube tutorial](https://www.youtube.com/watch?v=xlYJhtL0qbQ).
-This version adds Hinglish support, a tested pipeline with CI, Docker, per-user session
-isolation, automatic cleanup, password protection and deployment to Hugging Face Spaces.
+This version adds Hinglish support, session isolation, automatic cleanup, clear error
+handling, an audio length limit, password protection, a tested pipeline with CI, and
+Docker packaging.
