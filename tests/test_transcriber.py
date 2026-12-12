@@ -1,5 +1,6 @@
 import pytest
 import requests
+import torch
 from pydub import AudioSegment
 
 from core.transcriber import (
@@ -8,6 +9,7 @@ from core.transcriber import (
     load_model,
     transcribe_all,
     transcribe_chunk_sarvam,
+    transcribe_chunk_whisper,
 )
 
 
@@ -31,15 +33,15 @@ def test_sarvam_splits_audio_into_25_second_pieces(tmp_path, monkeypatch):
         length = len(AudioSegment.from_wav(piece_path))
         recorded.append(length)
         return f"part{len(recorded)}"
-    
+
     monkeypatch.setattr(
         "core.transcriber._send_to_sarvam", fake_send
     )
-    
+
     result = transcribe_chunk_sarvam(str(audio_file))
 
     assert recorded == [25000, 25000, 10000]
-    assert result == "part1 part2 part3" 
+    assert result == "part1 part2 part3"
 
 
 def test_sarvam_deletes_temp_pieces_even_when_api_fails(
@@ -65,7 +67,7 @@ def test_sarvam_deletes_temp_pieces_even_when_api_fails(
 
     leftovers = [
         f.name for f in tmp_path.iterdir() if "_sv_" in f.name
-    ]    
+    ]
 
     assert leftovers == []
 
@@ -82,7 +84,7 @@ class FakeResponse:
 
     def raise_for_status(self):
         if not self.ok:
-            raise requests.HTTPError(f"{self.status_code} error")        
+            raise requests.HTTPError(f"{self.status_code} error")
 
 
 def test_send_to_sarvam_returns_transcript_and_sends_key(
@@ -138,7 +140,7 @@ def test_send_to_sarvam_raises_on_http_error(
     )
 
     with pytest.raises(requests.HTTPError):
-        _send_to_sarvam(str(audio_file))    
+        _send_to_sarvam(str(audio_file))
 
 
 def test_load_model_loads_whisper_only_once(monkeypatch):
@@ -161,7 +163,7 @@ def test_load_model_loads_whisper_only_once(monkeypatch):
 
     assert calls == ["tiny"]
     assert first == "FAKE_MODEL"
-    assert second == "FAKE_MODEL"        
+    assert second == "FAKE_MODEL"
 
 
 def test_transcribe_all_routes_to_correct_engine(monkeypatch):
@@ -179,4 +181,39 @@ def test_transcribe_all_routes_to_correct_engine(monkeypatch):
 
     assert transcribe_all(["a", "b"], language="hinglish") == "S S"
 
-    assert transcribe_all(["a"], language="Hinglish") == "S"    
+    assert transcribe_all(["a"], language="Hinglish") == "S"
+
+
+class FakeWhisperModel:
+    """Records what transcribe_chunk_whisper passes to Whisper."""
+
+    def __init__(self, device):
+        self.device = torch.device(device)  # no GPU needed: only the type is read
+        self.received = None
+
+    def transcribe(self, path, **options):
+        self.received = {"path": path, **options}
+        return {"text": "hello"}
+
+
+def test_whisper_on_cpu_uses_english_and_fp32(monkeypatch):
+    model = FakeWhisperModel("cpu")
+    monkeypatch.setattr("core.transcriber.load_model", lambda: model)
+
+    assert transcribe_chunk_whisper("chunk.wav") == "hello"
+    assert model.received == {
+        "path": "chunk.wav",
+        "task": "transcribe",
+        "language": "en",
+        "fp16": False,
+    }
+
+
+def test_whisper_on_gpu_keeps_fp16(monkeypatch):
+    model = FakeWhisperModel("cuda")
+    monkeypatch.setattr("core.transcriber.load_model", lambda: model)
+
+    transcribe_chunk_whisper("chunk.wav")
+
+    assert model.received["fp16"] is True
+    assert model.received["language"] == "en"

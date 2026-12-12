@@ -9,9 +9,6 @@ from pydub import AudioSegment
 SARVAM_PIECE_SECONDS = 25
 
 
-WHISPER_MODEL = os.getenv("WHISPER_MODEL", "small")
-
-
 SARVAM_STT_TRANSLATE_URL = "https://api.sarvam.ai/speech-to-text-translate"
 
 _model = None
@@ -31,10 +28,14 @@ def load_model():
 
 def transcribe_chunk_whisper(chunk_path: str) -> str:
 
-    model = load_model()  
+    model = load_model()
 
-    result = model.transcribe(chunk_path, task="transcribe")  
-    return result["text"]  
+    # Only English reaches Whisper (Hinglish goes to Sarvam), so skip language detection.
+    # fp16 only on GPU: on CPU Whisper always uses FP32 (this just avoids its warning).
+    result = model.transcribe(
+        chunk_path, task="transcribe", language="en", fp16=model.device.type != "cpu"
+    )
+    return result["text"]
 
 
 def _send_to_sarvam(piece_path: str) -> str:
@@ -69,7 +70,7 @@ def transcribe_chunk_sarvam(chunk_path: str) -> str:
     25-second pieces, send each separately, and join the transcripts.
     """
     if not os.getenv("SARVAM_API_KEY"):
-      raise RuntimeError("SARVAM_API_KEY is not set in environment / .env")
+        raise RuntimeError("SARVAM_API_KEY is not set in environment / .env")
 
     audio = AudioSegment.from_wav(chunk_path)
     piece_ms = SARVAM_PIECE_SECONDS * 1000
@@ -105,19 +106,19 @@ def transcribe_chunk(chunk_path: str, language: str = "english") -> str:
 
 def transcribe_all(chunks: list, language: str = "english") -> str:
 
-    full_transcript = "" 
+    full_transcript = ""
 
     engine = "Sarvam AI" if language.lower() == "hinglish" else "Whisper"
     print(f"Using {engine} for transcription.")
 
-    for i, chunk in enumerate(chunks):  
+    for i, chunk in enumerate(chunks):
 
         print(f"Transcribing chunk {i + 1}/{len(chunks)}...")
 
-        text = transcribe_chunk(chunk, language=language)  
+        text = transcribe_chunk(chunk, language=language)
 
-        full_transcript += text + " "  
+        full_transcript += text + " "
 
     print("Transcription complete.")
 
-    return full_transcript.strip()  
+    return full_transcript.strip()

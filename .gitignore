@@ -11,6 +11,7 @@ __pycache__/
 *.pyc
 
 # Project data (downloaded audio, vector DB)
+*.mp4
 *.mp3
 *.wav
 *.m4a
