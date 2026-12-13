@@ -7,6 +7,16 @@ Turn a YouTube video or an uploaded recording into a title, a summary, action it
 key decisions and open questions, then chat with it. The chat answers **only** from
 what was actually said.
 
+## Screenshots
+
+**Analysis results:** title and summary generated from an uploaded video.
+
+![Analysis results](docs/images/analysis-results.png)
+
+**Chat:** answers come only from the video's transcript.
+
+![Chat response](docs/images/chat-response.png)
+
 ## Features
 
 - **Two inputs:** a YouTube URL, or an uploaded audio/video file (mp4, mp3, wav, m4a, webm).
