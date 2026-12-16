@@ -33,7 +33,8 @@ what was actually said.
 - **Length limit:** audio longer than 25 minutes (configurable) is rejected before
   transcription.
 - **Optional password** for the web app.
-- **Tested:** offline pytest suite with mocked AI services, Ruff, and GitHub Actions CI.
+- **Tested and published automatically:** offline pytest suite with mocked AI services,
+  Ruff, and a GitHub Actions CI/CD pipeline that publishes the tested Docker image.
 
 ## How it works
 
@@ -58,7 +59,7 @@ Transcription ── English: Whisper (local) · Hinglish: Sarvam AI (speech →
 | RAG | sentence-transformers `all-MiniLM-L6-v2`, ChromaDB |
 | UI | Streamlit |
 | Quality | pytest, Ruff, GitHub Actions |
-| Packaging | Docker |
+| Packaging | Docker, GitHub Container Registry |
 
 ## Run it locally
 
@@ -99,6 +100,20 @@ python main.py
 
 ### With Docker
 
+A prebuilt image is published to GitHub Container Registry on every push to `main`
+(about 1.4 GB, linux/amd64):
+
+```bash
+docker pull ghcr.io/ruchiii-codes/ai-video-assistant:latest
+docker run --rm -p 8501:8501 --env-file .env ghcr.io/ruchiii-codes/ai-video-assistant:latest
+```
+
+Create the `.env` file with your keys first (see [.env.example](.env.example)), then open
+http://localhost:8501. To use a specific build, replace `latest` with a commit tag such as
+`sha-7c5ec8e`.
+
+Or build the image yourself:
+
 ```bash
 docker build -t video-agent .
 docker run --rm -p 8501:8501 --env-file .env video-agent
@@ -134,7 +149,7 @@ API keys are never baked into the image: they are passed at runtime.
   with fakes, so the tests run offline in seconds.
 - **CPU-only PyTorch:** a much smaller install and Docker image than the default CUDA build.
 
-## Tests and CI
+## Tests and CI/CD
 
 ```bash
 pip install -r requirements-dev.txt
@@ -146,7 +161,9 @@ The tests run offline: Whisper, Sarvam, Groq and the embedding model are replace
 fakes, so no API keys or network are needed. GitHub Actions runs three jobs on every
 push and pull request to `main`: **lint** (Ruff), **test** (pytest) and **docker**
 (builds the image, checks FFmpeg and the bundled models, and confirms the app starts
-and is healthy).
+and is healthy). On pushes to `main`, the image that passed these checks is published to
+GitHub Container Registry as `latest` and `sha-<commit>`. Pull requests are tested but
+never published.
 
 ## Project structure
 
