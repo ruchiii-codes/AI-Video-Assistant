@@ -8,8 +8,11 @@ pydub==0.25.1
 
 # Speech-to-Text (local Whisper)
 openai-whisper==20250625
-# torch is not pinned: install the CPU build first (see README), and pip keeps it
-torch
+# torch: CPU-only build. On Linux x86_64 with Python 3.11 (CI, Docker, Streamlit Community
+# Cloud) the CPU wheel is pinned directly, so the much larger CUDA build is never installed.
+# Elsewhere, install the CPU build first (see README) and pip keeps it.
+torch @ https://download.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp311-cp311-manylinux_2_28_x86_64.whl ; sys_platform == "linux" and platform_machine == "x86_64" and python_version == "3.11"
+torch ; sys_platform != "linux" or platform_machine != "x86_64" or python_version != "3.11"
 
 # LLM - LangChain + Groq
 groq==0.37.1
